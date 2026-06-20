@@ -238,6 +238,9 @@ void ASAP_PlaySong(ASAP_State *as, int song, int duration);
    bits 4-7 control the extra POKEY channels. */
 void ASAP_MutePokeyChannels(ASAP_State *as, int mask);
 
+/* Runs the playback routine for one frame. */
+abool ASAP_CallPlayer(ASAP_State *as);
+
 /* Rewinds the current song.
    "as" is ASAP state initialized by ASAP_PlaySong().
    "position" is the requested absolute position in milliseconds. */

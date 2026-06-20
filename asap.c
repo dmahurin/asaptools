@@ -976,6 +976,9 @@ FILE_FUNC abool parse_sap_header(ASAP_ModuleInfo PTR module_info,
 			return FALSE;
 		if (UBYTE(module[module_index]) == 0xff)
 			break;
+		if (UBYTE(module[module_index]) < 'A' || UBYTE(module[module_index]) > 'Z')
+			break;
+		int line_start_index = module_index;
 		i = 0;
 		while (module[module_index] != 0x0d) {
 			line[i++] = (char) module[module_index++];
@@ -1016,6 +1019,15 @@ FILE_FUNC abool parse_sap_header(ASAP_ModuleInfo PTR module_info,
 #define DURATION_ARG            ASAP_ParseDuration(p)
 #define ARG_CONTAINS(t)         (strstr(p, t) != NULL)
 #endif
+
+		abool is_known_tag = TAG_IS("SAP") || TAG_IS("AUTHOR") || TAG_IS("NAME") || TAG_IS("DATE") ||
+		                     TAG_IS("SONGS") || TAG_IS("DEFSONG") || TAG_IS("STEREO") || TAG_IS("NTSC") ||
+		                     TAG_IS("TYPE") || TAG_IS("FASTPLAY") || TAG_IS("INIT") || TAG_IS("MUSIC") ||
+		                     TAG_IS("PLAYER") || TAG_IS("COVOX") || TAG_IS("TIME");
+		if (!is_known_tag) {
+			module_index = line_start_index;
+			break;
+		}
 
 		if (TAG_IS("SAP"))
 			sap_signature = TRUE;
@@ -1070,11 +1082,15 @@ FILE_FUNC abool parse_sap_header(ASAP_ModuleInfo PTR module_info,
 			return FALSE;
 		MODULE_INFO fastplay = 78;
 		break;
+	case 'R':
+		break;
 	default:
 		return FALSE;
 	}
-	if (UBYTE(module[module_index + 1]) != 0xff)
-		return FALSE;
+	if (MODULE_INFO type != 'R') {
+		if (UBYTE(module[module_index]) != 0xff || UBYTE(module[module_index + 1]) != 0xff)
+			return FALSE;
+	}
 	MODULE_INFO header_len = module_index;
 	return TRUE;
 }
@@ -1088,6 +1104,13 @@ FILE_FUNC abool parse_sap(ASAP_State PTR as, ASAP_ModuleInfo PTR module_info,
 	if (as == NULL)
 		return TRUE;
 	ZERO_ARRAY(AS memory);
+	if (MODULE_INFO type == 'R') {
+		AS cpu_s = module_len - MODULE_INFO header_len;
+		if (AS cpu_s > 65536)
+			return FALSE;
+		COPY_ARRAY(AS memory, 0, module, MODULE_INFO header_len, AS cpu_s);
+		return TRUE;
+	}
 	module_index = MODULE_INFO header_len + 2;
 	while (module_index + 5 <= module_len) {
 		int start_addr = UBYTE(module[module_index]) + (UBYTE(module[module_index + 1]) << 8);
@@ -1335,6 +1358,9 @@ ASAP_FUNC void ASAP_PlaySong(ASAP_State PTR as, int song, int duration)
 		call_6502_init(as, AS module_info.player, 0x00, song, 0);
 		AS tmc_per_frame_counter = 1;
 		break;
+	case 'R':
+		AS cpu_pc = 0;
+		break;
 	}
 	ASAP_MutePokeyChannels(as, 0);
 }
@@ -1344,6 +1370,8 @@ ASAP_FUNC void ASAP_MutePokeyChannels(ASAP_State PTR as, int mask)
 	PokeySound_Mute(as, ADDRESSOF AS base_pokey, mask);
 	PokeySound_Mute(as, ADDRESSOF AS extra_pokey, mask >> 4);
 }
+
+
 
 ASAP_FUNC abool call_6502_player(ASAP_State PTR as)
 {
@@ -1405,6 +1433,22 @@ ASAP_FUNC abool call_6502_player(ASAP_State PTR as)
 		else
 			call_6502(as, AS module_info.player + 6, AS module_info.fastplay);
 		break;
+	case 'R':
+		AS cycle = 0;
+		if (AS cpu_pc + (AS module_info.channels == 2 ? 18 : 9) <= AS cpu_s) {
+			int i;
+			for (i = 0; i < 9; i++) {
+				PokeySound_PutByte(as, 0xd200 + i, AS memory[AS cpu_pc + i]);
+			}
+			AS cpu_pc += 9;
+			if (AS module_info.channels == 2) {
+				for (i = 0; i < 9; i++) {
+					PokeySound_PutByte(as, 0xd210 + i, AS memory[AS cpu_pc + i]);
+				}
+				AS cpu_pc += 9;
+			}
+		}
+		break;
 	}
 	PokeySound_EndFrame(as, AS module_info.fastplay * 114);
 	if (AS silence_cycles > 0) {
@@ -1418,6 +1462,11 @@ ASAP_FUNC abool call_6502_player(ASAP_State PTR as)
 			AS silence_cycles_counter = AS silence_cycles;
 	}
 	return TRUE;
+}
+
+ASAP_FUNC abool ASAP_CallPlayer(ASAP_State PTR as)
+{
+	return call_6502_player(as);
 }
 
 FILE_FUNC int milliseconds_to_blocks(int milliseconds)

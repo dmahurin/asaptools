@@ -225,19 +225,23 @@ and less than the argument of SONGS.
 
 =item B<missing TYPE or PLAYER tag>
 
-These tags are mandatory.
+These tags are mandatory, except that PLAYER is not used with TYPE R.
 
 =item B<invalid argument of TYPE>
 
-The currently defined types are: B, C, D, S.
+The currently defined types are: B, C, D, R, S.
 
 =item B<invalid argument of FASTPLAY>
 
 The argument of FASTPLAY must be an integer within the range 1-311.
 
-=item B<INIT is meaningless with TYPE C>
+=item B<INIT is meaningless with TYPE C or R>
 
-C<TYPE C> uses PLAYER and MUSIC tags, but not INIT.
+C<TYPE C> uses PLAYER and MUSIC tags, but not INIT. C<TYPE R> uses none of them.
+
+=item B<PLAYER is meaningless with TYPE R>
+
+C<TYPE R> uses no PLAYER tag.
 
 =item B<MUSIC is meaningful only with TYPE C>
 
@@ -416,7 +420,7 @@ sub process($$) {
 			elsif ($tag eq 'TYPE') {
 				exists($tags{'DATE'})
 					or $fixed{'non-standard order of tags'} = 1;
-				if ($arg !~ /^[BCDS]$/s) {
+				if ($arg !~ /^[BCDSR]$/s) {
 					$fatal{'invalid argument of TYPE'} = 1;
 				}
 			}
@@ -463,10 +467,13 @@ sub process($$) {
 		}
 		$fatal{'invalid argument of DEFSONG'} = 1
 			if exists($tags{'SONGS'}) && $tags{'DEFSONG'} >= $tags{'SONGS'};
-		$fatal{'missing PLAYER tag'} = 1 unless exists($tags{'PLAYER'});
+		$fatal{'missing PLAYER tag'} = 1
+			unless exists($tags{'PLAYER'}) || (exists($tags{'TYPE'}) && $tags{'TYPE'} eq 'R');
 		if (exists($tags{'TYPE'})) {
-			$fatal{'INIT is meaningless with TYPE C'} = 1
-				if $tags{'TYPE'} eq 'C' && exists($tags{'INIT'});
+			$fatal{'INIT is meaningless with TYPE C or R'} = 1
+				if ($tags{'TYPE'} eq 'C' || $tags{'TYPE'} eq 'R') && exists($tags{'INIT'});
+			$fatal{'PLAYER is meaningless with TYPE R'} = 1
+				if $tags{'TYPE'} eq 'R' && exists($tags{'PLAYER'});
 			$fatal{'MUSIC is meaningful only with TYPE C'} = 1
 				if $tags{'TYPE'} ne 'C' && exists($tags{'MUSIC'});
 		}
@@ -474,36 +481,44 @@ sub process($$) {
 			$fatal{'missing TYPE tag'} = 1;
 		}
 		++$types{$tags{'TYPE'}}{exists($tags{'STEREO'})?'stereo':'mono'};
-		my $i = 0;
-		for (;;) {
-			my $bh = substr($bin, $i, 5);
-			if (length($bh) < 5) {
-				if ($bh ne '') {
-					substr($bin, $i) = '';
-					$fixed{'garbage bytes at the end'} = 1;
+		if (exists($tags{'TYPE'}) && $tags{'TYPE'} eq 'R') {
+			my $frame_size = exists($tags{'STEREO'}) ? 18 : 9;
+			if (length($bin) % $frame_size != 0) {
+				$fatal{'binary part length is not a multiple of frame size'} = 1;
+			}
+		}
+		else {
+			my $i = 0;
+			for (;;) {
+				my $bh = substr($bin, $i, 5);
+				if (length($bh) < 5) {
+					if ($bh ne '') {
+						substr($bin, $i) = '';
+						$fixed{'garbage bytes at the end'} = 1;
+					}
+					last;
 				}
-				last;
-			}
-			my ($start, $end) = unpack('vv', $bh);
-			if ($start == 0xffff) {
-				$fatal{'duplicate FFFF in the binary part'} = 1;
-				last;
-			}
-			if ($end < $start) {
-				$fatal{'block end address less than start address'} = 1;
-				last;
-			}
-			my $ni = $i + 5 + $end - $start;
-			if ($ni > length($bin)) {
-				substr($bin, $i + 2, 2) =
-					pack('v', $start + length($bin) - $i - 5);
-				$fixed{'truncated binary block'} = 1;
-				last;
-			}
-			$i = $ni;
-			if (substr($bin, $i, 2) eq "\xFF\xFF") {
-				substr($bin, $i, 2) = '';
-				$fixed{'FFFF inside binary part'} = 1;
+				my ($start, $end) = unpack('vv', $bh);
+				if ($start == 0xffff) {
+					$fatal{'duplicate FFFF in the binary part'} = 1;
+					last;
+				}
+				if ($end < $start) {
+					$fatal{'block end address less than start address'} = 1;
+					last;
+				}
+				my $ni = $i + 5 + $end - $start;
+				if ($ni > length($bin)) {
+					substr($bin, $i + 2, 2) =
+						pack('v', $start + length($bin) - $i - 5);
+					$fixed{'truncated binary block'} = 1;
+					last;
+				}
+				$i = $ni;
+				if (substr($bin, $i, 2) eq "\xFF\xFF") {
+					substr($bin, $i, 2) = '';
+					$fixed{'FFFF inside binary part'} = 1;
+				}
 			}
 		}
 		if (%fixed || ($time && !@times) || $overwrite_time) {
@@ -557,7 +572,12 @@ sub process($$) {
 						for (@times) {
 							print F "TIME $_\x0D\x0A";
 						}
-						print F "\xFF\xFF", $bin;
+						if (exists($tags{'TYPE'}) && $tags{'TYPE'} eq 'R') {
+							print F $bin;
+						}
+						else {
+							print F "\xFF\xFF", $bin;
+						}
 						close F or die "$filename: $!\n";
 					}
 				}

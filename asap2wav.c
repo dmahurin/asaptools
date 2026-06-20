@@ -35,6 +35,7 @@ static int song = -1;
 static abool use_16bit = TRUE;
 static int duration = -1;
 static int mute_mask = 0;
+static abool output_type_r = FALSE;
 
 static void print_help(void)
 {
@@ -50,6 +51,7 @@ static void print_help(void)
 		"-b          --byte-samples     Output 8-bit samples\n"
 		"-w          --word-samples     Output 16-bit samples (default)\n"
 		"            --raw              Output raw audio (no WAV header)\n"
+		"-r          --type-r           Output POKEY registers as SAP Type R\n"
 		"-m CHANNELS --mute=CHANNELS    Mute POKEY channels (1-8)\n"
 		"-h          --help             Display this information\n"
 		"-v          --version          Display version information\n"
@@ -154,7 +156,7 @@ static void process_file(const char *input_file)
 	if (output_file == NULL) {
 		static char output_default[FILENAME_MAX];
 		strcpy(output_default, input_file);
-		ASAP_ChangeExt(output_default, output_header ? "wav" : "raw");
+		ASAP_ChangeExt(output_default, output_type_r ? "sap" : (output_header ? "wav" : "raw"));
 		output_file = output_default;
 	}
 	if (output_file[0] == '-' && output_file[1] == '\0')
@@ -164,29 +166,84 @@ static void process_file(const char *input_file)
 		if (fp == NULL)
 			fatal_error("cannot write %s", output_file);
 	}
-	if (output_header) {
-		int block_size = asap.module_info.channels << use_16bit;
-		int bytes_per_second = ASAP_SAMPLE_RATE * block_size;
-		n_bytes = duration * (ASAP_SAMPLE_RATE / 100) / 10 * block_size;
-		fwrite("RIFF", 1, 4, fp);
-		fput32(n_bytes + 36, fp);
-		fwrite("WAVEfmt \x10\0\0\0\1\0", 1, 14, fp);
-		fput16(asap.module_info.channels, fp);
-		fput32(ASAP_SAMPLE_RATE, fp);
-		fput32(bytes_per_second, fp);
-		fput16(block_size, fp);
-		fput16(8 << use_16bit, fp);
-		fwrite("data", 1, 4, fp);
-		fput32(n_bytes, fp);
-	}
-	do {
-		n_bytes = ASAP_Generate(&asap, buffer, sizeof(buffer),
-			use_16bit ? ASAP_FORMAT_S16_LE : ASAP_FORMAT_U8);
-		if (fwrite(buffer, 1, n_bytes, fp) != n_bytes) {
-			fclose(fp);
-			fatal_error("error writing to %s", output_file);
+	if (output_type_r) {
+		int frames = (int) (duration * 1773447.0 / (asap.module_info.fastplay * 114000.0));
+		int f;
+		fprintf(fp, "SAP\r\n");
+		if (asap.module_info.author[0] != '\0')
+			fprintf(fp, "AUTHOR \"%s\"\r\n", asap.module_info.author);
+		else
+			fprintf(fp, "AUTHOR \"<?>\"\r\n");
+		if (asap.module_info.name[0] != '\0')
+			fprintf(fp, "NAME \"%s\"\r\n", asap.module_info.name);
+		else
+			fprintf(fp, "NAME \"<?>\"\r\n");
+		if (asap.module_info.date[0] != '\0')
+			fprintf(fp, "DATE \"%s\"\r\n", asap.module_info.date);
+		else
+			fprintf(fp, "DATE \"<?>\"\r\n");
+		if (asap.module_info.channels > 1)
+			fprintf(fp, "STEREO\r\n");
+		fprintf(fp, "TYPE R\r\n");
+		if (asap.module_info.fastplay != 312)
+			fprintf(fp, "FASTPLAY %d\r\n", asap.module_info.fastplay);
+		if (duration >= 0) {
+			char time_str[ASAP_DURATION_CHARS];
+			ASAP_DurationToString(time_str, duration);
+			fprintf(fp, "TIME %s%s\r\n", time_str, asap.module_info.loops[song] ? " LOOP" : "");
 		}
-	} while (n_bytes == sizeof(buffer));
+                fprintf(fp, "\r\n");
+
+		for (f = 0; f < frames; f++) {
+			if (!ASAP_CallPlayer(&asap))
+				break;
+			fputc(asap.base_pokey.audf1, fp);
+			fputc(asap.base_pokey.audc1, fp);
+			fputc(asap.base_pokey.audf2, fp);
+			fputc(asap.base_pokey.audc2, fp);
+			fputc(asap.base_pokey.audf3, fp);
+			fputc(asap.base_pokey.audc3, fp);
+			fputc(asap.base_pokey.audf4, fp);
+			fputc(asap.base_pokey.audc4, fp);
+			fputc(asap.base_pokey.audctl, fp);
+			if (asap.module_info.channels == 2) {
+				fputc(asap.extra_pokey.audf1, fp);
+				fputc(asap.extra_pokey.audc1, fp);
+				fputc(asap.extra_pokey.audf2, fp);
+				fputc(asap.extra_pokey.audc2, fp);
+				fputc(asap.extra_pokey.audf3, fp);
+				fputc(asap.extra_pokey.audc3, fp);
+				fputc(asap.extra_pokey.audf4, fp);
+				fputc(asap.extra_pokey.audc4, fp);
+				fputc(asap.extra_pokey.audctl, fp);
+			}
+		}
+	}
+	else {
+		if (output_header) {
+			int block_size = asap.module_info.channels << use_16bit;
+			int bytes_per_second = ASAP_SAMPLE_RATE * block_size;
+			n_bytes = duration * (ASAP_SAMPLE_RATE / 100) / 10 * block_size;
+			fwrite("RIFF", 1, 4, fp);
+			fput32(n_bytes + 36, fp);
+			fwrite("WAVEfmt \x10\0\0\0\1\0", 1, 14, fp);
+			fput16(asap.module_info.channels, fp);
+			fput32(ASAP_SAMPLE_RATE, fp);
+			fput32(bytes_per_second, fp);
+			fput16(block_size, fp);
+			fput16(8 << use_16bit, fp);
+			fwrite("data", 1, 4, fp);
+			fput32(n_bytes, fp);
+		}
+		do {
+			n_bytes = ASAP_Generate(&asap, buffer, sizeof(buffer),
+				use_16bit ? ASAP_FORMAT_S16_LE : ASAP_FORMAT_U8);
+			if (fwrite(buffer, 1, n_bytes, fp) != n_bytes) {
+				fclose(fp);
+				fatal_error("error writing to %s", output_file);
+			}
+		} while (n_bytes == sizeof(buffer));
+	}
 	if (!(output_file[0] == '-' && output_file[1] == '\0'))
 		fclose(fp);
 	output_file = NULL;
@@ -222,6 +279,9 @@ int main(int argc, char *argv[])
 			use_16bit = TRUE;
 		else if (strcmp(arg, "--raw") == 0)
 			output_header = FALSE;
+		else if ((arg[1] == 'r' && arg[2] == '\0')
+			|| strcmp(arg, "--type-r") == 0)
+			output_type_r = TRUE;
 		else if (arg[1] == 'm' && arg[2] == '\0')
 			set_mute_mask(argv[++i]);
 		else if (strncmp(arg, "--mute=", 7) == 0)
